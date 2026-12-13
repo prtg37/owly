@@ -1,6 +1,8 @@
 """The main window: turn AirDrop on, send to nearby receivers, answer
 incoming requests, and see why the card might not cooperate."""
 
+import os
+import pwd
 import re
 import socket
 from pathlib import Path
@@ -16,6 +18,24 @@ from PySide6.QtWidgets import (
 from .backend import Command, Doctor, Session
 
 BROWSE_SECONDS = 15
+UNSET_VENDORS = {'To Be Filled By O.E.M.', 'System manufacturer', 'System Manufacturer',
+                 'Default string', 'OEM'}
+
+
+def default_name():
+    """"Jane Doe on LENOVO", as the owly CLI names us without --name: the
+    account's full name and the machine's maker, else the host name."""
+    try:
+        full = pwd.getpwuid(os.getuid()).pw_gecos.split(',')[0].strip()
+    except (KeyError, OSError):
+        full = ''
+    try:
+        vendor = Path('/sys/class/dmi/id/sys_vendor').read_text().strip()
+    except OSError:
+        vendor = ''
+    if full and vendor and vendor not in UNSET_VENDORS:
+        return f'{full} on {vendor}'
+    return socket.gethostname()
 
 
 def human_size(n):
@@ -251,7 +271,9 @@ class MainWindow(QMainWindow):
         tab = QWidget()
         layout = QVBoxLayout(tab)
         form = QFormLayout()
-        self.name = QLineEdit(self.settings.value('name', socket.gethostname()))
+        saved = self.settings.value('name', '')
+        # The host name was the old default rather than a choice.
+        self.name = QLineEdit(saved if saved and saved != socket.gethostname() else default_name())
         self.name.setToolTip('The name iPhones show for this computer.')
         self.name.editingFinished.connect(lambda: self.settings.setValue('name', self.name.text()))
         form.addRow('Visible as', self.name)
@@ -322,7 +344,7 @@ class MainWindow(QMainWindow):
                   Session.ON: '#2ea043', Session.STOPPING: 'orange'}
         self.status_dot.setStyleSheet(f'color: {colors[state]}')
         titles = {Session.OFF: 'AirDrop is off', Session.STARTING: 'Turning on…',
-                  Session.ON: f'Visible as “{self.name.text().strip() or socket.gethostname()}”',
+                  Session.ON: f'Visible as “{self.name.text().strip() or default_name()}”',
                   Session.STOPPING: 'Turning off…'}
         self.status.setText(titles[state])
         if state == Session.ON:

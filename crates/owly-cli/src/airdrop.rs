@@ -128,9 +128,45 @@ impl On {
         let iface = Interface::lookup(&self.iface)?;
         let name = match &self.name {
             Some(name) => name.clone(),
-            None => nix::unistd::gethostname()?.to_string_lossy().into_owned(),
+            None => default_name()?,
         };
         Ok((iface, name))
+    }
+}
+
+/// The name others see when `--name` doesn't give one: "Jane Doe on
+/// LENOVO", the account's full name and the machine's maker, the way Apple
+/// devices show whose device it is. The host name where either is missing.
+fn default_name() -> io::Result<String> {
+    let full = nix::unistd::User::from_uid(nix::unistd::getuid())
+        .ok()
+        .flatten()
+        .and_then(|user| user.gecos.into_string().ok());
+    let vendor = std::fs::read_to_string("/sys/class/dmi/id/sys_vendor").ok();
+    let host = nix::unistd::gethostname()?.to_string_lossy().into_owned();
+    Ok(name_from(full.as_deref(), vendor.as_deref(), host))
+}
+
+/// `default_name` without the system: the GECOS field's first entry is the
+/// full name, and DMI vendors that firmware left unset don't count.
+fn name_from(gecos: Option<&str>, vendor: Option<&str>, host: String) -> String {
+    const UNSET: [&str; 5] = [
+        "To Be Filled By O.E.M.",
+        "System manufacturer",
+        "System Manufacturer",
+        "Default string",
+        "OEM",
+    ];
+    let full = gecos
+        .and_then(|g| g.split(',').next())
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    let vendor = vendor
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && !UNSET.contains(v));
+    match (full, vendor) {
+        (Some(full), Some(vendor)) => format!("{full} on {vendor}"),
+        _ => host,
     }
 }
 
@@ -868,6 +904,25 @@ mod tests {
         assert!(same_name("Jane‘s iPhone", "Jane’s iPhone"));
         assert!(!same_name("Jane's iPhone", "Janes iPhone"));
         assert!(!same_name("Jane's iPhone", "Jane's iPad"));
+    }
+
+    #[test]
+    fn the_default_name_is_whose_and_which_maker() {
+        let host = || "archlinux3928".to_string();
+        assert_eq!(
+            name_from(Some("Rudy Zeledon,,,"), Some("LENOVO\n"), host()),
+            "Rudy Zeledon on LENOVO"
+        );
+        assert_eq!(name_from(Some(""), Some("LENOVO"), host()), "archlinux3928");
+        assert_eq!(name_from(None, Some("LENOVO"), host()), "archlinux3928");
+        assert_eq!(
+            name_from(Some("Rudy Zeledon"), None, host()),
+            "archlinux3928"
+        );
+        assert_eq!(
+            name_from(Some("Rudy Zeledon"), Some("To Be Filled By O.E.M."), host()),
+            "archlinux3928"
+        );
     }
 
     #[test]
