@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Owly
+GenericName=AirDrop
+Comment=Send and receive files with nearby iPhones over AirDrop
+Exec=owly-gui
+Icon=network-wireless
+Terminal=false
+Categories=Network;FileTransfer;Qt;
+Keywords=airdrop;iphone;apple;share;

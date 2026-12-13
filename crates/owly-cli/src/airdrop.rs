@@ -95,6 +95,9 @@ pub struct BrowseArgs {
 
 #[derive(clap::Args)]
 pub struct SendArgs {
+    /// Emit JSON Lines events for the transfer and its outcome.
+    #[arg(long)]
+    json: bool,
     #[command(flatten)]
     on: On,
     /// The receiver: its name, service ID or AWDL address. The first one
@@ -208,6 +211,7 @@ pub async fn send(bus: Option<&str>, args: SendArgs) -> Result<ExitCode, String>
 
 async fn send_inner(bus: Option<&str>, args: SendArgs) -> io::Result<ExitCode> {
     let SendArgs {
+        json,
         on,
         to,
         mac,
@@ -264,34 +268,70 @@ async fn send_inner(bus: Option<&str>, args: SendArgs) -> io::Result<ExitCode> {
         }
     };
     eprintln!("sending to {:?} at {}", target.name, target.addr);
+    if json {
+        json::write_event(
+            &mut io::stdout(),
+            &JsonEvent::Sending {
+                name: target.name.clone(),
+                address: target.addr.to_string(),
+            },
+        )?;
+    }
     let (events, mut updates) = tokio::sync::mpsc::unbounded_channel();
     let printer = tokio::spawn(async move {
+        let mut percent = None;
         while let Some(event) = updates.recv().await {
+            if json {
+                let event = match event {
+                    Event::Accepted => JsonEvent::Accepted,
+                    Event::Progress(p) => {
+                        let Some(step) = json::progress_step(percent, p.sent, p.total) else {
+                            continue;
+                        };
+                        percent = Some(step);
+                        JsonEvent::Progress {
+                            sent: p.sent,
+                            total: p.total,
+                        }
+                    }
+                };
+                json::write_event(&mut io::stdout(), &event)?;
+                continue;
+            }
             match event {
                 Event::Accepted => eprintln!("accepted"),
                 Event::Progress(p) => eprint!("\r{} / {} bytes", p.sent, p.total),
             }
         }
-        eprintln!();
+        if !json {
+            eprintln!();
+        }
+        io::Result::Ok(())
     });
     let outcome = sender
         .send(target.addr, &payload, target.flags, Some(events))
         .await?;
-    let _ = printer.await;
-    Ok(match outcome {
-        Outcome::Delivered => {
-            println!("delivered");
-            ExitCode::SUCCESS
+    printer.await.map_err(io::Error::other)??;
+    let (word, reason, code) = match outcome {
+        Outcome::Delivered => ("delivered", None, 0),
+        Outcome::Declined => ("declined", None, 1),
+        Outcome::Failed(reason) => ("failed", Some(reason), 2),
+    };
+    if json {
+        json::write_event(
+            &mut io::stdout(),
+            &JsonEvent::Done {
+                outcome: word,
+                reason,
+            },
+        )?;
+    } else {
+        match reason {
+            Some(reason) => println!("{word}: {reason}"),
+            None => println!("{word}"),
         }
-        Outcome::Declined => {
-            println!("declined");
-            ExitCode::from(1)
-        }
-        Outcome::Failed(reason) => {
-            println!("failed: {reason}");
-            ExitCode::from(2)
-        }
-    })
+    }
+    Ok(ExitCode::from(code))
 }
 
 struct Interface {

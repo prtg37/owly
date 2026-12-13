@@ -2,7 +2,7 @@
 
 These opt-in options allow desktop frontends and scripts to use Owly without parsing terminal formatting or answering its interactive prompt. They do not change the AirDrop protocol, radio mode or privilege model.
 
-Without `--json`, the existing human-readable output and interactive receiver prompt remain the default. `--json` is supported by `browse`, `receive` and `radio up`; this change does not add JSON output to `send`.
+Without `--json`, the existing human-readable output and interactive receiver prompt remain the default. `--json` is supported by `browse`, `receive`, `send` and `radio up`.
 
 ## Transport
 
@@ -74,6 +74,21 @@ Use `false` to decline. `id` must be a non-negative integer and `accept` must be
 Multiple requests can be pending; associate each prompt with its own `id`. Handle `withdrawn` to close expired prompts. `timeout` is the configured approval window rather than a fresh deadline starting when a frontend renders its UI. Discovery-only observations are not emitted in JSON mode.
 
 Without `--accept`, keep stdin open while waiting for transfers. EOF stops the receiver and drops unanswered requests, which declines them. Ctrl-C also stops the receiver. After an answer, the underlying driver owns transfer completion and cleanup. Output write failures and input read errors also stop the JSON loop. Do not reuse IDs between receiver processes; IDs are local to one process.
+
+## Sending
+
+```sh
+owly send --json --to 0123456789ab -- photo.jpg
+```
+
+| Event | Fields | Meaning |
+| --- | --- | --- |
+| `sending` | `name`, `address` | The receiver was found and is being asked. |
+| `accepted` | none | The receiver accepted; the upload starts. |
+| `progress` | `sent`, `total` | Bytes of the compressed upload. Emitted at most once per whole percent, and always for the last chunk. |
+| `done` | `outcome`, optional `reason` | `outcome` is `delivered`, `declined` or `failed`; `failed` carries a `reason`. |
+
+The exit status matches the outcome: 0 delivered, 1 declined, 2 failed. When no receiver is found, or the arguments are wrong, there is no `done` event: use the exit status and stderr diagnostics. `send` doesn't read stdin.
 
 ## Frontend lifecycle
 

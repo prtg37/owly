@@ -40,6 +40,31 @@ pub enum Event {
         id: u64,
         reason: String,
     },
+    /// `owly send`: the receiver it found and is asking.
+    Sending {
+        name: String,
+        address: String,
+    },
+    /// `owly send`: the receiver accepted.
+    Accepted,
+    /// `owly send`: bytes of the compressed upload, at most once per percent.
+    Progress {
+        sent: u64,
+        total: u64,
+    },
+    /// `owly send`: how it ended, `delivered`, `declined` or `failed`.
+    Done {
+        outcome: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+}
+
+/// Whether a progress update is worth an event: the first, the last, and
+/// each new percent between, so a large upload doesn't flood the pipe.
+pub fn progress_step(last: Option<u64>, sent: u64, total: u64) -> Option<u64> {
+    let percent = (sent.saturating_mul(100)).checked_div(total).unwrap_or(100);
+    (last != Some(percent) || sent == total).then_some(percent)
 }
 
 /// Complete and flush each line so a pipe reader can respond immediately.
@@ -154,6 +179,35 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Decision>(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn send_events_and_progress_steps() {
+        let line = |event| serde_json::to_value(&event).unwrap();
+        assert_eq!(line(Event::Accepted), json!({"event":"accepted"}));
+        assert_eq!(
+            line(Event::Progress { sent: 5, total: 10 }),
+            json!({"event":"progress","sent":5,"total":10})
+        );
+        assert_eq!(
+            line(Event::Done {
+                outcome: "delivered",
+                reason: None
+            }),
+            json!({"event":"done","outcome":"delivered"})
+        );
+        assert_eq!(
+            line(Event::Done {
+                outcome: "failed",
+                reason: Some("reset".into())
+            }),
+            json!({"event":"done","outcome":"failed","reason":"reset"})
+        );
+        assert_eq!(progress_step(None, 0, 1000), Some(0));
+        assert_eq!(progress_step(Some(0), 5, 1000), None);
+        assert_eq!(progress_step(Some(0), 10, 1000), Some(1));
+        assert_eq!(progress_step(Some(100), 1000, 1000), Some(100));
+        assert_eq!(progress_step(None, 0, 0), Some(100));
     }
 
     #[test]
