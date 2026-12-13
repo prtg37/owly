@@ -750,6 +750,8 @@ async fn shared_mode_comes_up_and_goes_back() {
             format!("add phy0 {MONITOR} monitor"),
             format!("mac {MONITOR} {STATION_MAC}"),
             format!("up {MONITOR}"),
+            // Its channel, for drivers whose monitors are their own interfaces.
+            format!("freq {MONITOR} 5220"),
         ]
     );
     let journal = fx.journal().unwrap();
@@ -1310,6 +1312,7 @@ async fn concurrent_mode_runs_a_go_beside_the_station() {
             format!("add phy0 {MONITOR} monitor"),
             format!("mac {MONITOR} {mac}"),
             format!("up {MONITOR}"),
+            format!("freq {MONITOR} 2437"),
         ]
     );
     assert_eq!(

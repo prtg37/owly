@@ -125,7 +125,7 @@ impl Setup<'_> {
         // then gives power management back.
         self.mt76()?;
         // On the station's MAC, the address the phone sends to.
-        self.monitor(Kind::Monitor { active: false }, sta_mac)?;
+        self.monitor(Kind::Monitor { active: false }, sta_mac, Some(freq))?;
         tracing::info!(
             station = %name, driver = %self.station.driver, channel,
             "shared mode on {name} ({freq} MHz)"
@@ -203,7 +203,7 @@ impl Setup<'_> {
             .ok_or_else(|| {
                 Error::no_radio("Couldn't start the P2P group owner on any of AirDrop's channels.")
             })?;
-        self.monitor(Kind::Monitor { active: false }, mac)?;
+        self.monitor(Kind::Monitor { active: false }, mac, Some(freq))?;
         let channel = social_channel(freq).expect("a social channel");
         tracing::info!(
             station = %name, driver = %self.station.driver, channel,
@@ -280,7 +280,7 @@ impl Setup<'_> {
                 hostapd = Some(child);
                 freq
             };
-            self.monitor(Kind::Monitor { active: false }, sta_mac)?;
+            self.monitor(Kind::Monitor { active: false }, sta_mac, Some(freq))?;
             freq
         };
         let channel = social_channel(freq).expect("a social channel");
@@ -346,7 +346,13 @@ impl Setup<'_> {
     }
 
     /// Adds the monitor interface AWDL injects through.
-    fn monitor(&mut self, kind: Kind, mac: MacAddr) -> Result<(), Error> {
+    /// The monitor, on `mac`, tuned to `freq`, the channel the station or
+    /// cell beside it is on (active monitor mode tunes its own). A driver whose monitors are interfaces of their
+    /// own (mac80211's NO_VIRTUAL_MONITOR, as ath12k) only starts one, and
+    /// only hears other devices on it, once it has a channel; elsewhere the
+    /// monitor follows the other interface and tuning it is refused, which
+    /// is fine.
+    fn monitor(&mut self, kind: Kind, mac: MacAddr, freq: Option<u32>) -> Result<(), Error> {
         let ops = self.ops;
         if ops.exists(MONITOR) {
             let _ = ops.del_iface(MONITOR);
@@ -366,7 +372,15 @@ impl Setup<'_> {
         ops.set_managed(MONITOR, false);
         ops.set_mac(MONITOR, mac)
             .and_then(|()| ops.set_up(MONITOR, true))
-            .map_err(|e| Error::no_radio(format!("Couldn't bring up the monitor interface: {e}")))
+            .map_err(|e| {
+                Error::no_radio(format!("Couldn't bring up the monitor interface: {e}"))
+            })?;
+        if let Some(freq) = freq
+            && let Err(e) = ops.set_freq(MONITOR, freq)
+        {
+            tracing::debug!("the monitor follows the other interface ({freq} MHz not set: {e})");
+        }
+        Ok(())
     }
 
     /// mt76's runtime power management off for the session, where the
@@ -566,7 +580,7 @@ impl Setup<'_> {
         ops.set_kind(&name, Kind::Monitor { active: false })
             .and_then(|()| ops.set_up(&name, true))
             .map_err(|e| Error::no_radio(format!("Couldn't make {name} a monitor: {e}")))?;
-        self.monitor(Kind::Monitor { active: true }, mac)?;
+        self.monitor(Kind::Monitor { active: true }, mac, None)?;
         for &f in freqs {
             // wpa_supplicant lets go of the station a moment after
             // NetworkManager does, and makes it a station again as it goes.
