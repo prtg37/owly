@@ -171,8 +171,8 @@ impl Setup<'_> {
             )
         })?;
         // The station's channel first, when it's one of AirDrop's: on one
-        // channel the firmware needn't share its time between two, which
-        // the WCN7850's doesn't (the station stops passing traffic).
+        // channel the firmware needn't share its time between two (beside
+        // a station on 36, a WCN7850's GO on 44 added 20 ms on average).
         if let Some(i) = freqs.iter().position(|&f| f == station_freq) {
             freqs[..=i].rotate_right(1);
         }
