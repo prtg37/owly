@@ -32,6 +32,13 @@ pub struct Quirk {
     /// AP's.
     #[serde(default = "default_channels")]
     pub channels: Vec<u8>,
+    /// Concurrent mode tries the station's own channel before `channels`.
+    /// A phone on the same AP keeps most of its AWDL slots on the AP's
+    /// channel, and visits a social one in few (an iPhone on 36 visited
+    /// 149 and 6, never 44), so that's where they meet; and on one channel
+    /// the firmware needn't share its time between two.
+    #[serde(default)]
+    pub station_channel: bool,
     /// Accept the phone's Block Ack session (AWDL-15). Needs
     /// the hardware to answer A-MPDUs with a Block Ack itself.
     #[serde(default)]

@@ -170,11 +170,14 @@ impl Setup<'_> {
                 "Wi-Fi isn't connected (or isn't passing traffic), and this card's AirDrop runs beside it. Connect to Wi-Fi and try again.",
             )
         })?;
-        // The station's channel first, when it's one of AirDrop's: on one
-        // channel the firmware needn't share its time between two (beside
-        // a station on 36, a WCN7850's GO on 44 added 20 ms on average).
+        // The station's channel first, when it's one of AirDrop's, or any
+        // where the driver asks for it: on one channel the firmware needn't
+        // share its time between two (beside a station on 36, a WCN7850's
+        // GO on 44 added 20 ms on average).
         if let Some(i) = freqs.iter().position(|&f| f == station_freq) {
             freqs[..=i].rotate_right(1);
+        } else if self.station.quirk.station_channel {
+            freqs.insert(0, station_freq);
         }
         let mac = random_local_mac()
             .map_err(|e| Error::no_radio(format!("Couldn't pick a MAC address: {e}")))?;
@@ -210,7 +213,9 @@ impl Setup<'_> {
                 Error::no_radio("Couldn't start the P2P group owner on any of AirDrop's channels.")
             })?;
         self.monitor(Kind::Monitor { active: false }, mac, Some(freq))?;
-        let channel = social_channel(freq).expect("a social channel");
+        let channel = owly_awdl::Channel::from_freq_mhz(freq)
+            .expect("a station's or a social channel")
+            .0;
         tracing::info!(
             station = %name, driver = %self.station.driver, channel,
             "P2P group owner on channel {channel}, beside {name} on {station_freq} MHz"

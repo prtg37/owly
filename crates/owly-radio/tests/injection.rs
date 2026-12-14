@@ -1359,6 +1359,29 @@ async fn concurrent_mode_takes_the_stations_channel_when_it_is_airdrops() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn concurrent_mode_takes_any_station_channel_where_the_driver_asks() {
+    let fx = Fx::with(ax211);
+    let overrides = fx.dir.path().join("drivers.toml");
+    std::fs::write(
+        &overrides,
+        "[devices.\"8086:51f0\"]\nstatus = \"tested\"\nmode = \"concurrent\"\nchannels = [6]\nstation_channel = true\n",
+    )
+    .unwrap();
+    let mut settings = fx.settings();
+    settings.quirks = Quirks::load(&overrides).unwrap();
+    let mut backend = fx.backend_with(settings);
+    let link = backend.up().await.unwrap();
+    assert_eq!(fx.awdl().radio.channel.0, 36);
+    let calls = fx.ops.calls();
+    assert!(
+        calls.contains(&format!("go {GO} 5180 {}", link.mac)),
+        "{calls:?}"
+    );
+    assert!(calls.contains(&format!("freq {MONITOR} 5180")), "{calls:?}");
+    backend.down().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn concurrent_mode_runs_exclusive_with_wi_fi_disconnected() {
     let fx = Fx::with(ax211);
     fx.ops.ifaces.lock().unwrap().get_mut(STATION).unwrap().freq = None;
