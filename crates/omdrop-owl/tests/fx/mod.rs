@@ -46,6 +46,7 @@ impl Owlyd {
                     Options {
                         bus: Some(address.clone()),
                         polkit: false,
+                        sleep: false,
                     },
                     async move {
                         let _ = stopped.await;

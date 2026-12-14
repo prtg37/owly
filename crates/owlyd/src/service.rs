@@ -26,6 +26,10 @@ pub struct Options {
     /// Ask polkit whether a caller other than root may acquire the radio.
     /// Off only for a fake radio.
     pub polkit: bool,
+    /// Take the radio down before the system sleeps (logind's
+    /// PrepareForSleep, held up by a delay inhibitor). Only on the system
+    /// bus.
+    pub sleep: bool,
 }
 
 #[derive(Debug, zbus::DBusError)]
@@ -81,6 +85,8 @@ enum Cmd {
         lease: u64,
         reply: Reply<()>,
     },
+    /// The system is about to sleep: end any lease, then reply.
+    Sleep(oneshot::Sender<()>),
     Shutdown,
 }
 
@@ -302,6 +308,80 @@ async fn authorized(conn: &zbus::Connection, who: &OwnedUniqueName) -> Result<bo
     Ok(ok)
 }
 
+#[zbus::proxy(
+    interface = "org.freedesktop.login1.Manager",
+    default_service = "org.freedesktop.login1",
+    default_path = "/org/freedesktop/login1"
+)]
+trait Login1 {
+    fn inhibit(
+        &self,
+        what: &str,
+        who: &str,
+        why: &str,
+        mode: &str,
+    ) -> zbus::Result<zbus::zvariant::OwnedFd>;
+
+    #[zbus(signal)]
+    fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
+}
+
+/// Takes the radio down before the system sleeps. A radio left up across
+/// suspend kept its monitor's channel context, which mac80211 doesn't
+/// expect then, and on resume the driver (ath12k) couldn't bring its vdevs
+/// back: Wi-Fi stayed down until it was reloaded. logind waits for the
+/// delay inhibitor held here, up to its InhibitDelayMaxSec, while the
+/// lease ends and Wi-Fi is given back.
+async fn watch_sleep(conn: zbus::Connection, tx: mpsc::Sender<Cmd>) {
+    let login = match Login1Proxy::new(&conn).await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!("no logind, so no radio down before sleep: {e}");
+            return;
+        }
+    };
+    let mut signals = match login.receive_prepare_for_sleep().await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("watching for sleep: {e}");
+            return;
+        }
+    };
+    let inhibit = || {
+        login.inhibit(
+            "sleep",
+            "owlyd",
+            "Taking AirDrop's radio down and giving Wi-Fi back",
+            "delay",
+        )
+    };
+    let mut lock = inhibit()
+        .await
+        .map_err(|e| tracing::warn!("taking a sleep inhibitor: {e}"))
+        .ok();
+    while let Some(signal) = signals.next().await {
+        let Ok(args) = signal.args() else { continue };
+        if *args.start() {
+            tracing::info!("the system is going to sleep");
+            let (reply, done) = oneshot::channel();
+            if tx.send(Cmd::Sleep(reply)).await.is_ok() {
+                let _ = done.await;
+            }
+            // Dropping the descriptor lets the sleep go ahead.
+            lock = None;
+        } else {
+            tracing::info!("the system woke");
+            if lock.is_none() {
+                lock = inhibit()
+                    .await
+                    .map_err(|e| tracing::warn!("taking a sleep inhibitor: {e}"))
+                    .ok();
+            }
+        }
+    }
+    drop(lock);
+}
+
 /// The radio's lease while it's up.
 struct Live {
     id: u64,
@@ -375,6 +455,9 @@ pub async fn serve<B: Backend>(
         .map_err(|e| e.to_string())?;
     tracing::info!("serving {NAME}");
 
+    if opts.sleep {
+        tokio::spawn(watch_sleep(conn.clone(), tx.clone()));
+    }
     tokio::spawn(async move {
         shutdown.await;
         let _ = tx.send(Cmd::Shutdown).await;
@@ -467,6 +550,10 @@ impl<B: Backend> Task<B> {
                     Err(e) => Err(e),
                 };
                 let _ = reply.send(r);
+            }
+            Cmd::Sleep(reply) => {
+                self.end("sleep").await;
+                let _ = reply.send(());
             }
             Cmd::Shutdown => unreachable!("handled by the loop"),
         }

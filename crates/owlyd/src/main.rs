@@ -3,7 +3,7 @@
 //! [`owlyd::api`]).
 //!
 //! ```text
-//! owlyd [--bus ADDRESS] [--run-dir DIR] [--fake ROOT]
+//! owlyd [--bus ADDRESS] [--run-dir DIR] [--fake ROOT] [--sleep]
 //! ```
 //!
 //! It runs as a systemd service with `CAP_NET_ADMIN` and `CAP_NET_RAW`
@@ -16,6 +16,10 @@
 //! instead, with its fake `awdl0` under ROOT, trusting every caller: for
 //! testing what runs on top. `--bus` serves on a bus other than the system
 //! bus.
+//!
+//! On the system bus it takes the radio down before the system sleeps
+//! (logind's PrepareForSleep); `--sleep` watches for that on another bus
+//! too, with `--fake` or `--bus`, for testing.
 
 use std::process::ExitCode;
 
@@ -24,7 +28,7 @@ use owly_radio::injection::Injection;
 use owly_radio::rundir::{RUN_DIR, RunDir};
 use owlyd::service::{self, Options};
 
-const USAGE: &str = "usage: owlyd [--bus ADDRESS] [--run-dir DIR] [--fake ROOT]";
+const USAGE: &str = "usage: owlyd [--bus ADDRESS] [--run-dir DIR] [--fake ROOT] [--sleep]";
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -37,9 +41,14 @@ fn main() -> ExitCode {
     let mut bus = None;
     let mut run_dir = None;
     let mut fake = None;
+    let mut watch_sleep = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let value = match a.as_str() {
+            "--sleep" => {
+                watch_sleep = true;
+                continue;
+            }
             "--bus" => &mut bus,
             "--run-dir" => &mut run_dir,
             "--fake" => &mut fake,
@@ -68,7 +77,11 @@ fn main() -> ExitCode {
         .expect("a tokio runtime");
     let served = match fake {
         Some(root) => {
-            let options = Options { bus, polkit: false };
+            let options = Options {
+                bus,
+                polkit: false,
+                sleep: watch_sleep,
+            };
             rt.block_on(service::serve(
                 Fake::new(root),
                 fake::probe,
@@ -88,7 +101,12 @@ fn main() -> ExitCode {
             // radio.toml read afresh for each probe, as the backend reads it
             // each time the radio comes up: edits to it need no restart.
             let probe = move || owly_radio::probe::from_config(run.clone());
-            let options = Options { bus, polkit: true };
+            let sleep = watch_sleep || bus.is_none();
+            let options = Options {
+                bus,
+                polkit: true,
+                sleep,
+            };
             rt.block_on(service::serve(backend, probe, options, shutdown()))
         }
     };

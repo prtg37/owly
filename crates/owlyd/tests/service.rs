@@ -20,6 +20,13 @@ struct Fx {
 
 impl Fx {
     async fn new() -> Fx {
+        let mut fx = Fx::bus().await;
+        fx.start().await;
+        fx
+    }
+
+    /// The private bus, without owlyd yet.
+    async fn bus() -> Fx {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         std::fs::create_dir_all(root.join("owly-fake")).unwrap();
@@ -33,23 +40,26 @@ impl Fx {
             .spawn()
             .expect("dbus-daemon");
         wait_for("the bus", || socket.exists());
-        let mut fx = Fx {
+        Fx {
             _dir: dir,
             root,
             bus,
             address,
             owlyd: None,
-        };
-        fx.start().await;
-        fx
+        }
     }
 
     /// Starts owlyd and waits for it to take its name.
     async fn start(&mut self) {
+        self.start_with(&[]).await;
+    }
+
+    async fn start_with(&mut self, extra: &[&str]) {
         let child = Command::new(env!("CARGO_BIN_EXE_owlyd"))
             .arg("--fake")
             .arg(&self.root)
             .args(["--bus", &self.address])
+            .args(extra)
             .env("RUST_LOG", "owlyd=debug")
             .spawn()
             .unwrap();
@@ -373,4 +383,67 @@ async fn sigterm_takes_the_radio_down() {
     assert!(status.success(), "{status}");
     assert!(!fx.awdl0());
     assert_eq!(fx.calls(), ["up", "down"]);
+}
+
+/// logind as owlyd sees it: Inhibit hands out the write end of a pipe,
+/// kept here as its read end, which reads EOF once owlyd lets go.
+struct Login1 {
+    held: std::sync::Arc<std::sync::Mutex<Vec<std::io::PipeReader>>>,
+}
+
+#[zbus::interface(name = "org.freedesktop.login1.Manager")]
+impl Login1 {
+    fn inhibit(&self, what: &str, _who: &str, _why: &str, mode: &str) -> zbus::zvariant::OwnedFd {
+        assert_eq!((what, mode), ("sleep", "delay"));
+        let (reader, writer) = std::io::pipe().unwrap();
+        self.held.lock().unwrap().push(reader);
+        std::os::fd::OwnedFd::from(writer).into()
+    }
+}
+
+async fn prepare_for_sleep(login: &zbus::Connection, start: bool) {
+    login
+        .emit_signal(
+            None::<()>,
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "PrepareForSleep",
+            &(start,),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_radio_goes_down_before_the_system_sleeps() {
+    use std::io::Read;
+
+    let mut fx = Fx::bus().await;
+    let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let login = fx.connect().await;
+    login
+        .object_server()
+        .at("/org/freedesktop/login1", Login1 { held: held.clone() })
+        .await
+        .unwrap();
+    login.request_name("org.freedesktop.login1").await.unwrap();
+    fx.start_with(&["--sleep"]).await;
+    wait_for("owlyd's inhibitor", || held.lock().unwrap().len() == 1);
+
+    let (_c, radio) = fx.radio().await;
+    let (lease, _) = radio.acquire(0).await.unwrap();
+    assert!(fx.awdl0());
+    prepare_for_sleep(&login, true).await;
+    state_becomes(&radio, "idle").await;
+    assert_eq!(radio.last_end().await.unwrap(), (lease, "sleep".into()));
+    assert!(!fx.awdl0());
+    // Only then does owlyd let the sleep go ahead.
+    let mut inhibitor = held.lock().unwrap().remove(0);
+    let eof = tokio::task::spawn_blocking(move || inhibitor.read(&mut [0; 1]).unwrap());
+    let read = tokio::time::timeout(Duration::from_secs(5), eof).await;
+    assert_eq!(read.expect("the inhibitor is let go").unwrap(), 0);
+
+    // Awake again, it holds the next sleep up as well.
+    prepare_for_sleep(&login, false).await;
+    wait_for("a new inhibitor", || held.lock().unwrap().len() == 1);
 }
