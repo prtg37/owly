@@ -1340,6 +1340,25 @@ async fn concurrent_mode_runs_a_go_beside_the_station() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn concurrent_mode_takes_the_stations_channel_when_it_is_airdrops() {
+    let fx = Fx::with(|o| {
+        ax211(o);
+        o.ifaces.lock().unwrap().get_mut(STATION).unwrap().freq = Some(5220);
+    });
+    let mut settings = fx.settings();
+    settings.channels = Some(vec![6, 44]);
+    let mut backend = fx.backend_with(settings);
+    let link = backend.up().await.unwrap();
+    assert_eq!(fx.awdl().radio.channel.0, 44);
+    let calls = fx.ops.calls();
+    assert!(
+        calls.contains(&format!("go {GO} 5220 {}", link.mac)),
+        "{calls:?}"
+    );
+    backend.down().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn concurrent_mode_runs_exclusive_with_wi_fi_disconnected() {
     let fx = Fx::with(ax211);
     fx.ops.ifaces.lock().unwrap().get_mut(STATION).unwrap().freq = None;

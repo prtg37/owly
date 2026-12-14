@@ -161,7 +161,7 @@ impl Setup<'_> {
     fn concurrent(&mut self) -> Result<Prepared, Error> {
         let ops = self.ops;
         let name = self.station.name.clone();
-        let freqs = self.station.tx_channels(self.settings);
+        let mut freqs = self.station.tx_channels(self.settings);
         if freqs.is_empty() {
             return Err(no_channels());
         }
@@ -170,6 +170,12 @@ impl Setup<'_> {
                 "Wi-Fi isn't connected (or isn't passing traffic), and this card's AirDrop runs beside it. Connect to Wi-Fi and try again.",
             )
         })?;
+        // The station's channel first, when it's one of AirDrop's: on one
+        // channel the firmware needn't share its time between two, which
+        // the WCN7850's doesn't (the station stops passing traffic).
+        if let Some(i) = freqs.iter().position(|&f| f == station_freq) {
+            freqs[..=i].rotate_right(1);
+        }
         let mac = random_local_mac()
             .map_err(|e| Error::no_radio(format!("Couldn't pick a MAC address: {e}")))?;
 
