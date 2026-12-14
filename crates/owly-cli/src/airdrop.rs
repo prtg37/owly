@@ -47,7 +47,7 @@ pub struct On {
     /// The interface to use, such as awdl0.
     #[arg(long, short, default_value = "awdl0")]
     iface: String,
-    /// The name others see (default: the host name).
+    /// The name others see (default: "<full name> on <maker>", else the host name).
     #[arg(long)]
     name: Option<String>,
 }
