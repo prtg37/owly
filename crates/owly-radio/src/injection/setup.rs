@@ -346,6 +346,9 @@ impl Setup<'_> {
         }
         awdl.amsdu = self.settings.tx_amsdu;
         awdl.unicast_groups = self.station.quirk.unicast_groups;
+        if let Some(metric) = self.settings.awdl_metric {
+            awdl.metric = metric;
+        }
         Prepared {
             mode,
             awdl,

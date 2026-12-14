@@ -124,6 +124,9 @@ pub struct Config {
     /// for radios whose firmware never sends group frames from an ad-hoc
     /// cell and resets when its queue stalls (Intel 8265).
     pub unicast_groups: bool,
+    /// The metric it stands for sync master with (AWDL-8 starts at 60).
+    /// Above a phone's, the phone syncs to us instead.
+    pub metric: u32,
 }
 
 impl Config {
@@ -143,6 +146,7 @@ impl Config {
             neighbour_echo: true,
             max_peers: MAX_PEERS,
             unicast_groups: false,
+            metric: crate::election::METRIC_INIT,
         }
     }
 }
@@ -244,7 +248,7 @@ impl Node {
     pub fn new(cfg: Config, now: Time) -> Node {
         let clock = Clock::new(now);
         Node {
-            election: Election::own(cfg.addr),
+            election: Election::own(cfg.addr).with_metric(cfg.metric),
             sequence: Sequence::fixed(cfg.radio.channel),
             next_psf: now.plus(PSF_INTERVAL_TU as u64 * TU),
             next_mif: now,

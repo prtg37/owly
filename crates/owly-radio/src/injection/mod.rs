@@ -96,6 +96,8 @@ pub struct Settings {
     pub tx_rate: Option<owly_awdl::TxRate>,
     /// Unicast as A-MSDUs, where the peer takes them.
     pub tx_amsdu: bool,
+    /// The AWDL master metric to stand with; else AWDL-8's.
+    pub awdl_metric: Option<u32>,
     pub hostapd: PathBuf,
     pub quirks: Quirks,
     pub run_dir: RunDir,

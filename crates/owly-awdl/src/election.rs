@@ -58,6 +58,14 @@ impl Election {
         }
     }
 
+    /// The same node, standing for master with `metric` rather than
+    /// AWDL-8's starting one.
+    pub const fn with_metric(mut self, metric: u32) -> Election {
+        self.self_metric = metric;
+        self.master_metric = metric;
+        self
+    }
+
     /// Whether the node is its own sync master.
     pub fn is_master(&self) -> bool {
         self.sync == self.own
@@ -143,6 +151,13 @@ mod tests {
         let e = Election::own(mac(1));
         assert!(e.is_master());
         assert_eq!((e.self_metric, e.self_counter), (60, 0));
+    }
+
+    #[test]
+    fn a_node_can_stand_with_a_higher_metric() {
+        let e = Election::own(mac(1)).with_metric(600);
+        assert_eq!((e.self_metric, e.master_metric), (600, 600));
+        assert!(e.is_master());
     }
 
     // spec: AWDL-7
