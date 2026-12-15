@@ -592,6 +592,8 @@ For the wrapped regular-file form in ASK-5, the archive MAY include a `./<folder
 
 **UP-7a** (receiver) A sender can add AppleDouble members, named `._<name>`, that hold a file's metadata and aren't listed in the `/Ask`. A receiver SHOULD accept a `._<name>` member next to a listed item, or inside a listed directory, rather than reject the archive under UP-7, and MAY discard it.
 
+**UP-7b** (receiver) An `/Ask` can list one file more than once, and its archive then holds that entry as many times: an iPhone sending photos that share a name (`1000211936.JPG` twice, in one wrapper directory) did. A receiver SHOULD accept each listed occurrence and keep every one, naming each after the first as SEC-2 does, rather than reject the archive; an occurrence past the listed count is still rejected under UP-7.
+
 **UP-8** (pipelining) If the receiver advertises SupportsPipelining, the sender MAY send `/Upload` before the `/Ask` response arrives. The receiver buffers the body while the prompt is up and processes it only after acceptance. On decline it MUST discard the body.
 
 **UP-9** The `TransferID` header MUST equal `TransferID.id` from the `/Ask`. A receiver SHOULD reject an upload whose `TransferID` header doesn't match. It MUST accept an upload with no `TransferID` header when the `/Ask` used the legacy form.

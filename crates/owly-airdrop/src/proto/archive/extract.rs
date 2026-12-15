@@ -2,7 +2,7 @@
 //! (SEC-1–3, UP-7). They decide; the driver does the writing, inside a
 //! staging directory.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use super::cpio::Entry;
@@ -191,7 +191,8 @@ pub struct Allowed {
 pub struct Rules {
     allowed: Vec<Allowed>,
     limits: Limits,
-    seen: HashSet<RelPath>,
+    /// How many times each path has come.
+    seen: HashMap<RelPath, usize>,
     destinations: HashSet<RelPath>,
     entries: u32,
     total: u64,
@@ -202,7 +203,7 @@ impl Rules {
         Rules {
             allowed,
             limits,
-            seen: HashSet::new(),
+            seen: HashMap::new(),
             destinations: HashSet::new(),
             entries: 0,
             total: 0,
@@ -255,19 +256,53 @@ impl Rules {
         } else {
             return Err(Error::NotAsked(entry.name.clone()));
         };
-        if !self.seen.insert(path) {
+        self.total = self.total.saturating_add(entry.size);
+        if self.total > self.limits.max_total {
+            return Err(Error::TooLarge);
+        }
+        // UP-7b: a file the /Ask lists n times may come n times (two photos
+        // by one name). What's skipped writes nothing, so it may repeat.
+        if item == Item::Skip {
+            return Ok(item);
+        }
+        let times = self
+            .allowed
+            .iter()
+            .filter(|a| !a.is_directory && a.path == path)
+            .count()
+            .max(1);
+        let seen = self.seen.entry(path).or_default();
+        *seen += 1;
+        if *seen > times {
             return Err(Error::Duplicate(entry.name.clone()));
         }
+        // SEC-2 among the entries too: two files that land on one name
+        // (repeated, or flattened out of two wrappers) both keep theirs.
+        let item = match item {
+            Item::File(destination) if self.destinations.contains(&destination) => {
+                Item::File(self.free_name(&destination)?)
+            }
+            item => item,
+        };
         if let Item::File(destination) | Item::Dir(destination) = &item
             && !self.destinations.insert(destination.clone())
         {
             return Err(Error::Duplicate(entry.name.clone()));
         }
-        self.total = self.total.saturating_add(entry.size);
-        if self.total > self.limits.max_total {
-            return Err(Error::TooLarge);
-        }
         Ok(item)
+    }
+
+    /// The first of `destination`'s SEC-2 alternatives no entry has taken.
+    fn free_name(&self, destination: &RelPath) -> Result<RelPath, Error> {
+        let mut components = destination.components().to_vec();
+        for n in 1..=self.limits.max_entries {
+            *components.last_mut().unwrap() = collision_name(destination.last(), n);
+            let candidate = RelPath(components.clone());
+            if !self.destinations.contains(&candidate) {
+                return Ok(candidate);
+            }
+        }
+        Err(Error::Duplicate(destination.to_string()))
     }
 
     /// Besides the listed items themselves, entries inside a listed directory
@@ -507,10 +542,11 @@ mod tests {
         let mut r = rules(&[("a/photo.jpg", false), ("b/photo.jpg", false)]);
         r.check(&entry("./a/photo.jpg", MODE_FILE | 0o644, 1))
             .unwrap();
-        assert!(matches!(
+        // SEC-2: two wrapped photos by one name both keep theirs.
+        assert_eq!(
             r.check(&entry("./b/photo.jpg", MODE_FILE | 0o644, 1)),
-            Err(Error::Duplicate(_))
-        ));
+            Ok(Item::File(RelPath::file_name("photo (1).jpg").unwrap()))
+        );
         let mut r = rules(&[("a/photo.jpg", false)]);
         assert_eq!(
             r.check(&entry("./a/photo.jpg", MODE_FILE | 0o644, 1001)),
@@ -539,6 +575,49 @@ mod tests {
             r.check(&entry("./d/x", MODE_FILE | 0o644, 0)),
             Err(Error::TooManyEntries)
         );
+    }
+
+    // spec: UP-7b, SEC-2
+    #[test]
+    fn a_file_the_ask_lists_twice_comes_twice_under_two_names() {
+        // An iPhone sending three photos, two of them by one name, in one
+        // wrapper, each with its AppleDouble sidecar.
+        let mut r = rules(&[
+            ("NSIRD_AirDrop_x/1000211936.JPG", false),
+            ("NSIRD_AirDrop_x/1000211935.JPG", false),
+            ("NSIRD_AirDrop_x/1000211936.JPG", false),
+        ]);
+        let mut written = vec![];
+        for name in [
+            "./NSIRD_AirDrop_x",
+            "./NSIRD_AirDrop_x/1000211936.JPG",
+            "./NSIRD_AirDrop_x/._1000211936.JPG",
+            "./NSIRD_AirDrop_x/1000211935.JPG",
+            "./NSIRD_AirDrop_x/1000211936.JPG",
+            "./NSIRD_AirDrop_x/._1000211936.JPG",
+        ] {
+            let mode = if name.ends_with(".JPG") {
+                MODE_FILE | 0o644
+            } else {
+                MODE_DIR | 0o755
+            };
+            if let Item::File(path) = r.check(&entry(name, mode, 0)).unwrap() {
+                written.push(path.to_string());
+            }
+        }
+        assert_eq!(
+            written,
+            ["1000211936.JPG", "1000211935.JPG", "1000211936 (1).JPG"]
+        );
+        // Not a third time.
+        assert!(matches!(
+            r.check(&entry(
+                "./NSIRD_AirDrop_x/1000211936.JPG",
+                MODE_FILE | 0o644,
+                0
+            )),
+            Err(Error::Duplicate(_))
+        ));
     }
 
     // spec: SEC-2
