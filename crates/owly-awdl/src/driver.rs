@@ -140,6 +140,7 @@ where
                 multicast: VecDeque::new(),
                 full: false,
                 overlap: None,
+                sequences: Vec::new(),
                 tx: TxStats::default(),
                 timer: Time(1),
                 lateness: Lateness::default(),
@@ -216,6 +217,8 @@ struct Driver<A, N> {
     full: bool,
     /// The no-overlap last logged.
     overlap: Option<(MacAddr, u8)>,
+    /// Each peer's channel sequence last logged.
+    sequences: Vec<(MacAddr, [u8; crate::channel::SLOTS])>,
     tx: TxStats,
     timer: Time,
     lateness: Lateness,
@@ -420,6 +423,38 @@ impl<A: Air, N: Netif> Driver<A, N> {
             l.max,
         );
         self.lateness = Lateness::default();
+        self.log_sequences();
+    }
+
+    /// Each peer's channel sequence when it has changed: where the phone
+    /// spends its slots, which a shared or fixed radio has to meet it on.
+    fn log_sequences(&mut self) {
+        let now: Vec<_> = self
+            .node
+            .peers()
+            .filter_map(|p| Some((p.mac, p.sequence.as_ref()?.channels())))
+            .collect();
+        for (mac, channels) in &now {
+            if self
+                .sequences
+                .iter()
+                .any(|(m, c)| m == mac && c == channels)
+            {
+                continue;
+            }
+            let ours = self.node.config().radio.channel.0;
+            let list: Vec<String> = channels
+                .iter()
+                .map(|c| if *c == 0 { "-".into() } else { c.to_string() })
+                .collect();
+            tracing::info!(
+                "SEQ {mac} [{}] - {} of {} slots on ch {ours}",
+                list.join(" "),
+                channels.iter().filter(|c| **c == ours).count(),
+                channels.len(),
+            );
+        }
+        self.sequences = now;
     }
 }
 
