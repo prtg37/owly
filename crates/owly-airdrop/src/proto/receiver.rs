@@ -304,7 +304,15 @@ impl Connection {
     }
 
     /// Answers with an error status and closes (SEC-8).
+    /// Answers `status` and closes. Logged with the check that refused, as
+    /// a sender only shows "Declined".
+    #[track_caller]
     fn fail(&mut self, status: u16) {
+        tracing::warn!(
+            status,
+            at = %std::panic::Location::caller(),
+            "refusing the request"
+        );
         self.transmit(http::response(status, &[("Connection", "close")], b""));
         self.close();
     }
@@ -522,9 +530,13 @@ impl Connection {
     }
 
     fn ask(&mut self, value: &plist::Value) {
-        let Ok(request) = AskRequest::from_plist(value) else {
-            self.fail(400);
-            return;
+        let request = match AskRequest::from_plist(value) {
+            Ok(request) => request,
+            Err(e) => {
+                tracing::warn!("an /Ask that doesn't parse: {e}");
+                self.fail(400);
+                return;
+            }
         };
         // ASK-5: every path is checked before anyone is asked about it, and
         // what's written must be what the prompt names: `FileBomPath` is
@@ -536,12 +548,17 @@ impl Connection {
                 let (Ok(name), Ok(path)) =
                     (RelPath::file_name(&f.name), RelPath::parse(&f.bom_path))
                 else {
+                    tracing::warn!(name = %f.name, bom_path = %f.bom_path, "an /Ask with an unsafe path");
                     return true;
                 };
-                name != path
+                let refused = name != path
                     && !(!f.is_directory
                         && path.components().len() == 2
-                        && path.last() == name.last())
+                        && path.last() == name.last());
+                if refused {
+                    tracing::warn!(name = %f.name, bom_path = %f.bom_path, "an /Ask whose path isn't its name");
+                }
+                refused
             })
         {
             self.fail(400);
