@@ -51,6 +51,8 @@ struct FakeOps {
     ibss_starts: Vec<u32>,
     /// The card refuses an ad-hoc interface beside its station.
     ibss_refused: bool,
+    /// The frequencies the firmware refuses a P2P group owner on.
+    go_refuses: Vec<u32>,
     fail_monitor: bool,
     /// wpa_supplicant lets go late: the station is a station again once
     /// the monitor is added.
@@ -120,6 +122,7 @@ impl FakeOps {
             regdom_from_ap: false,
             ibss_starts: vec![2437, 5220, 5745],
             ibss_refused: false,
+            go_refuses: vec![],
             fail_monitor: false,
             late_supplicant: false,
             ufw: false,
@@ -325,6 +328,9 @@ impl Ops for FakeOps {
     }
     fn start_go(&self, iface: &str, freq: u32, mac: MacAddr) -> io::Result<()> {
         self.call(format!("go {iface} {freq} {mac}"));
+        if self.go_refuses.contains(&freq) {
+            return Err(io::Error::from_raw_os_error(22)); // EINVAL
+        }
         self.ifaces.lock().unwrap().get_mut(iface).unwrap().freq = Some(freq);
         Ok(())
     }
@@ -1380,6 +1386,90 @@ async fn concurrent_mode_takes_any_station_channel_where_the_driver_asks() {
     );
     assert!(calls.contains(&format!("freq {MONITOR} 5180")), "{calls:?}");
     backend.down().await.unwrap();
+}
+
+/// The WCN7850's quirks, on the AX211 fixture: AirDrop only on the
+/// station's channel, with Wi-Fi on `freq`.
+fn station_channel_only(fx: &Fx) -> Settings {
+    let overrides = fx.dir.path().join("drivers.toml");
+    std::fs::write(
+        &overrides,
+        "[devices.\"8086:51f0\"]\nstatus = \"tested\"\nmode = \"concurrent\"\nstation_channel_only = true\n",
+    )
+    .unwrap();
+    let mut settings = fx.settings();
+    settings.quirks = Quirks::load(&overrides).unwrap();
+    settings
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_mode_on_the_stations_channel_only_where_the_driver_asks() {
+    let fx = Fx::with(|o| {
+        ax211(o);
+        o.wiphy.lock().unwrap().channels.push(channel(5180));
+    });
+    let mut backend = fx.backend_with(station_channel_only(&fx));
+    let link = backend.up().await.unwrap();
+    assert_eq!(fx.awdl().radio.channel.0, 36);
+    let calls = fx.ops.calls();
+    let gos: Vec<_> = calls.iter().filter(|c| c.starts_with("go ")).collect();
+    assert_eq!(gos, [&format!("go {GO} 5180 {}", link.mac)]);
+    backend.down().await.unwrap();
+    assert_eq!(fx.ops.link_freq(STATION), Some(5180));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_station_on_a_dfs_channel_runs_exclusive_where_the_driver_asks() {
+    let fx = Fx::with(|o| {
+        ax211(o);
+        o.ifaces.lock().unwrap().get_mut(STATION).unwrap().freq = Some(5500);
+        o.wiphy.lock().unwrap().channels.push(Channel {
+            radar: true,
+            ..channel(5500)
+        });
+    });
+    let mut backend = fx.backend_with(station_channel_only(&fx));
+    let caps = backend.probe();
+    assert_eq!(caps.mode, Some(Mode::Exclusive), "{caps:?}");
+    assert!(
+        caps.issues
+            .iter()
+            .any(|i| i.contains("channel 100") && i.contains("pauses")),
+        "{caps:?}"
+    );
+    let link = backend.up().await.unwrap();
+    // Exclusive mode's cell, on the station's MAC, and no group owner.
+    assert_eq!(link.mac, STATION_MAC.parse().unwrap());
+    let calls = fx.ops.calls();
+    assert!(!calls.iter().any(|c| c.contains(GO)), "{calls:?}");
+    assert!(calls.iter().any(|c| c.starts_with("join ")), "{calls:?}");
+    backend.down().await.unwrap();
+    assert_eq!(fx.journal(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_owner_the_firmware_refuses_falls_back_to_exclusive_where_the_driver_asks() {
+    let fx = Fx::with(|o| {
+        ax211(o);
+        o.wiphy.lock().unwrap().channels.push(channel(5180));
+        o.go_refuses = vec![5180];
+    });
+    let mut backend = fx.backend_with(station_channel_only(&fx));
+    let link = backend.up().await.unwrap();
+    assert_eq!(link.mac, STATION_MAC.parse().unwrap());
+    let calls = fx.ops.calls();
+    // The group owner tried on the station's channel alone, then gone
+    // before the station goes down for the cell.
+    let gos: Vec<_> = calls.iter().filter(|c| c.starts_with("go ")).collect();
+    assert_eq!(gos.len(), 1, "{calls:?}");
+    let del = calls
+        .iter()
+        .position(|c| *c == format!("del {GO}"))
+        .unwrap();
+    let join = calls.iter().position(|c| c.starts_with("join ")).unwrap();
+    assert!(del < join, "{calls:?}");
+    backend.down().await.unwrap();
+    assert_eq!(fx.journal(), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

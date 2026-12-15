@@ -188,6 +188,19 @@ pub fn find_station(ops: &dyn Ops, settings: &Settings) -> Result<Station, Missi
             "Wi-Fi isn't connected, so AirDrop runs in exclusive mode. Connected, it runs beside Wi-Fi and keeps it up.".into(),
         ];
     }
+    // A card that runs AirDrop only on the station's channel, where it may
+    // not transmit there: exclusive mode, rather than none.
+    if quirk.mode == Mode::Concurrent
+        && quirk.station_channel_only
+        && let Some(freq) = ops.link_freq(&name)
+        && !wiphy
+            .as_ref()
+            .and_then(|w| w.channel(freq))
+            .is_some_and(|c| c.may_transmit())
+    {
+        quirk.mode = Mode::Exclusive;
+        quirk.issues = vec![off_station_channel(freq)];
+    }
     Ok(Station {
         name,
         driver,
@@ -466,6 +479,17 @@ fn world_5ghz() -> &'static str {
 pub fn wrong_channel(freq: u32) -> String {
     format!(
         "Your Wi-Fi network is on {freq} MHz, but AirDrop can only share channel 6, 44 or 149 with it. Moving the router to one of those makes this work."
+    )
+}
+
+/// Why a card that runs AirDrop only on the station's channel takes Wi-Fi
+/// down for it.
+pub fn off_station_channel(freq: u32) -> String {
+    let channel = owly_awdl::Channel::from_freq_mhz(freq)
+        .map(|c| format!("channel {} ({freq} MHz)", c.0))
+        .unwrap_or_else(|| format!("{freq} MHz"));
+    format!(
+        "Wi-Fi is on {channel}, where this card can't run AirDrop beside it (a DFS channel wants radar detection first), so AirDrop runs in exclusive mode: Wi-Fi pauses while AirDrop is on and reconnects after."
     )
 }
 

@@ -39,6 +39,14 @@ pub struct Quirk {
     /// the firmware needn't share its time between two.
     #[serde(default)]
     pub station_channel: bool,
+    /// Concurrent mode runs only on the station's own channel; where the
+    /// card may not run AirDrop there (a DFS channel, which wants radar
+    /// detection first), exclusive mode runs instead: Wi-Fi pauses while
+    /// AirDrop is up. A WCN7850 beside a station on DFS 100 stopped
+    /// passing the station's traffic the moment its GO came up on 149,
+    /// and its firmware crashed seconds later.
+    #[serde(default)]
+    pub station_channel_only: bool,
     /// Accept the phone's Block Ack session (AWDL-15). Needs
     /// the hardware to answer A-MPDUs with a Block Ack itself.
     #[serde(default)]

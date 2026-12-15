@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use owly_awdl::{Channel, Presence, RadioConstraints};
 
-use crate::radio::{Announce, Error, MacAddr};
+use crate::radio::{Announce, Error, ErrorKind, MacAddr};
 
 use super::{AP, GO, IBSS, MONITOR, Settings};
 use crate::journal::{Journal, Step};
@@ -66,7 +66,24 @@ pub(crate) fn prepare(
     let result = match s.station.quirk.mode {
         Mode::Shared => s.shared(),
         Mode::Exclusive | Mode::ActiveMonitor => s.exclusive(),
-        Mode::Concurrent => s.concurrent(),
+        Mode::Concurrent => match s.concurrent() {
+            // The firmware refused the station's channel the probe allowed:
+            // exclusive mode, once the group owner is gone.
+            Err(e) if e.kind == ErrorKind::NoRadio && s.station.quirk.station_channel_only => {
+                match s.journal.undo(ops) {
+                    Ok(()) => {
+                        tracing::info!("{}; exclusive mode instead", e.message);
+                        s.station.quirk.mode = Mode::Exclusive;
+                        s.exclusive()
+                    }
+                    Err(stuck) => {
+                        tracing::error!("{stuck}");
+                        Err(e)
+                    }
+                }
+            }
+            r => r,
+        },
     };
     result.inspect_err(|_| {
         if let Err(stuck) = s.journal.undo(ops) {
@@ -174,7 +191,9 @@ impl Setup<'_> {
         // where the driver asks for it: on one channel the firmware needn't
         // share its time between two (beside a station on 36, a WCN7850's
         // GO on 44 added 20 ms on average).
-        if let Some(i) = freqs.iter().position(|&f| f == station_freq) {
+        if self.station.quirk.station_channel_only {
+            freqs = vec![station_freq];
+        } else if let Some(i) = freqs.iter().position(|&f| f == station_freq) {
             freqs[..=i].rotate_right(1);
         } else if self.station.quirk.station_channel {
             freqs.insert(0, station_freq);
